@@ -1,0 +1,5 @@
+{
+  "type": "train_delay",
+  "description": "Train delayed by 90 minutes",
+  "delay_minutes": 90
+}

@@ -1,0 +1,28 @@
+{
+  "destination": "Goa",
+  "budget": 5000,
+  "preferences": ["historical places", "food"],
+  "activities": [
+    {
+      "name": "Fort",
+      "start": "13:00",
+      "end": "15:00",
+      "priority": "high",
+      "booking": false
+    },
+    {
+      "name": "Beach",
+      "start": "16:00",
+      "end": "18:00",
+      "priority": "medium",
+      "booking": false
+    },
+    {
+      "name": "Dinner",
+      "start": "19:00",
+      "end": "20:00",
+      "priority": "high",
+      "booking": true
+    }
+  ]
+}
