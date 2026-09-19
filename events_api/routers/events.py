@@ -10,6 +10,7 @@ from services.event_service import (
     send_event_to_ai,
     send_events_to_ai
 )
+from services.notification_service import evaluate_proactive_risks
 
 router = APIRouter(tags=["Disruption & Events"])
 
@@ -42,6 +43,12 @@ def trigger_simulated_disruption(request: DisruptionSimulationRequest):
 
         # Save event in memory
         stored_event = create_event(event)
+
+        # Evaluate proactive risks and store early warning push/in-app notifications
+        try:
+            evaluate_proactive_risks(trip.model_dump())
+        except Exception as ne:
+            print(f"[INFO] Proactive risk evaluation notice: {ne}")
 
         # Dispatch single event status to AI Agent
         ai_status = send_event_to_ai(stored_event)

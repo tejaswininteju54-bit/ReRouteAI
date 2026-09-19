@@ -76,6 +76,25 @@ def init_db(db_path: str = DB_PATH) -> None:
         )
     """)
 
+    # Notifications table for proactive early warnings
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS notifications (
+            notification_id TEXT PRIMARY KEY,
+            trip_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PREDICTED',
+            lead_time_minutes INTEGER DEFAULT 0,
+            expected_time TEXT,
+            created_at TEXT NOT NULL,
+            read INTEGER DEFAULT 0,
+            deduplication_key TEXT UNIQUE,
+            FOREIGN KEY (trip_id) REFERENCES trips(trip_id) ON DELETE CASCADE
+        )
+    """)
+
     conn.commit()
     conn.close()
 
@@ -166,10 +185,37 @@ def get_trip(trip_id: str, db_path: str = DB_PATH) -> Optional[Dict[str, Any]]:
     return trip
 
 
+def get_all_trips(db_path: str = DB_PATH) -> List[Dict[str, Any]]:
+    """
+    Retrieve all trips stored in SQLite ordered by creation timestamp.
+    """
+    init_db(db_path)
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM trips ORDER BY created_at DESC")
+    rows = cursor.fetchall()
+    conn.close()
+
+    trips = []
+    for r in rows:
+        t = dict(r)
+        if t.get("bookings_json"):
+            try:
+                t["bookings"] = json.loads(t["bookings_json"])
+            except Exception:
+                t["bookings"] = []
+        else:
+            t["bookings"] = []
+        trips.append(t)
+    return trips
+
+
+
 def save_disruption(disruption_data: Dict[str, Any], db_path: str = DB_PATH) -> Dict[str, Any]:
     """
     Save a disruption event to SQLite.
-    Validates that the associated trip_id exists before inserting.
+    Validates that the associated trip_id exists before inserting, auto-persisting trip if needed.
     """
     init_db(db_path)
     
@@ -179,7 +225,18 @@ def save_disruption(disruption_data: Dict[str, Any], db_path: str = DB_PATH) -> 
         
     existing_trip = get_trip(trip_id, db_path)
     if not existing_trip:
-        raise ValueError(f"Cannot save disruption: Trip '{trip_id}' does not exist in the database.")
+        if disruption_data.get("source") and disruption_data.get("destination"):
+            save_trip({
+                "trip_id": trip_id,
+                "source": disruption_data.get("source"),
+                "destination": disruption_data.get("destination"),
+                "travel_mode": disruption_data.get("travel_mode", "train"),
+                "departure_time": disruption_data.get("departure_time", "2026-09-20T08:00:00"),
+                "budget": float(disruption_data.get("budget", 10000.0)),
+                "preferences": disruption_data.get("preferences", "Fastest route")
+            }, db_path=db_path)
+        else:
+            raise ValueError(f"Cannot save disruption: Trip '{trip_id}' does not exist in the database.")
 
     event_id = str(disruption_data.get("event_id") or f"EVT-{uuid.uuid4().hex[:8]}").strip()
     event_type = str(disruption_data.get("event_type") or "delay").strip()
@@ -224,6 +281,20 @@ def get_disruptions_for_trip(trip_id: str, db_path: str = DB_PATH) -> List[Dict[
     conn.close()
 
     return [dict(row) for row in rows]
+
+
+def delete_disruptions_for_trip(trip_id: str, db_path: str = DB_PATH) -> bool:
+    """
+    Delete all recorded disruption events for a given trip_id.
+    """
+    init_db(db_path)
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    cursor.execute("DELETE FROM disruptions WHERE trip_id = ?", (trip_id.strip(),))
+    conn.commit()
+    conn.close()
+    return True
 
 
 def save_itinerary(itinerary_data: Dict[str, Any], db_path: str = DB_PATH) -> Dict[str, Any]:
@@ -299,4 +370,142 @@ def get_latest_itinerary(trip_id: str, itinerary_type: str = "updated", db_path:
         except Exception:
             res["details"] = {}
     return res
+
+
+def save_notification(n_data: Dict[str, Any], db_path: str = DB_PATH) -> Optional[Dict[str, Any]]:
+    """
+    Saves a proactive notification to SQLite with unique deduplication key constraint.
+    Returns saved notification or None if deduplicated.
+    """
+    init_db(db_path)
+    trip_id = str(n_data.get("trip_id", "")).strip()
+    if not trip_id:
+        raise ValueError("Notification must specify a valid non-empty trip_id.")
+
+    existing_trip = get_trip(trip_id, db_path)
+    if not existing_trip:
+        # Auto-create active trip record in SQLite so foreign key constraint passes
+        save_trip({
+            "trip_id": trip_id,
+            "source": n_data.get("source", "Bengaluru"),
+            "destination": n_data.get("destination", "Goa"),
+            "travel_mode": n_data.get("travel_mode", "train"),
+            "departure_time": n_data.get("departure_time", "2026-09-20T08:00:00"),
+            "budget": 15000.0,
+            "preferences": "Fastest route"
+        }, db_path=db_path)
+
+    n_id = str(n_data.get("notification_id") or f"NOTIF-{uuid.uuid4().hex[:8]}").strip()
+    event_type = str(n_data.get("event_type", "weather_alert")).strip()
+    severity = str(n_data.get("severity", "WARNING")).strip().upper()
+    title = str(n_data.get("title", "Early Warning")).strip()
+    message = str(n_data.get("message", "Upcoming risk detected")).strip()
+    status = str(n_data.get("status", "PREDICTED")).strip().upper()
+    lead_time_minutes = int(n_data.get("lead_time_minutes", 0) or 0)
+    expected_time = str(n_data.get("expected_time") or "").strip()
+    created_at = n_data.get("created_at") or datetime.now().isoformat()
+    read = 1 if n_data.get("read") else 0
+    dedup_key = n_data.get("deduplication_key") or f"{trip_id}:{event_type}:{title}:{expected_time}"
+
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("""
+            INSERT INTO notifications (
+                notification_id, trip_id, event_type, severity, title, message, status,
+                lead_time_minutes, expected_time, created_at, read, deduplication_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(deduplication_key) DO NOTHING
+        """, (
+            n_id, trip_id, event_type, severity, title, message, status,
+            lead_time_minutes, expected_time, created_at, read, dedup_key
+        ))
+        conn.commit()
+        inserted = (cursor.rowcount > 0)
+        conn.close()
+        
+        if inserted:
+            n_data["notification_id"] = n_id
+            n_data["deduplication_key"] = dedup_key
+            print(f"[NOTIFICATION] Notification saved: {n_id} for trip: {trip_id}")
+            return n_data
+        else:
+            return None
+    except Exception as e:
+        conn.close()
+        print(f"[INFO] Notification save skipped / deduplicated: {e}")
+        return None
+
+
+def get_notifications_for_trip(trip_id: str, db_path: str = DB_PATH) -> List[Dict[str, Any]]:
+    """
+    Retrieves all notifications for a given trip_id ordered by creation time DESC.
+    Returns an empty list if trip_id is empty, invalid, or has no notifications.
+    """
+    if not trip_id or not str(trip_id).strip():
+        return []
+
+    try:
+        init_db(db_path)
+        conn = get_db_connection(db_path)
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT * FROM notifications WHERE trip_id = ? ORDER BY created_at DESC
+        """, (str(trip_id).strip(),))
+        rows = cursor.fetchall()
+        conn.close()
+
+        results = [dict(row) for row in rows]
+        print(f"[NOTIFICATION] Retrieved {len(results)} notifications for trip: {trip_id}")
+        return results
+    except Exception as e:
+        print(f"[INFO] Exception fetching notifications for trip '{trip_id}': {e}")
+        return []
+
+
+def mark_notification_as_read(notification_id: str, db_path: str = DB_PATH) -> bool:
+    """
+    Marks a notification as read.
+    """
+    init_db(db_path)
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    cursor.execute("UPDATE notifications SET read = 1 WHERE notification_id = ?", (notification_id.strip(),))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def update_notification_status(notification_id: str, new_status: str, db_path: str = DB_PATH) -> bool:
+    """
+    Updates the lifecycle status of a notification (PREDICTED -> WARNING_SENT -> ACTIVE -> RESOLVED).
+    """
+    init_db(db_path)
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    cursor.execute("UPDATE notifications SET status = ? WHERE notification_id = ?", (new_status.strip().upper(), notification_id.strip()))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def delete_notifications_for_trip(trip_id: str, db_path: str = DB_PATH) -> bool:
+    """
+    Deletes all notifications stored for a specific trip_id.
+    """
+    if not trip_id:
+        return False
+    init_db(db_path)
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    cursor.execute("DELETE FROM notifications WHERE trip_id = ?", (str(trip_id).strip(),))
+    conn.commit()
+    conn.close()
+    return True
+
 

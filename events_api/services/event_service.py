@@ -50,13 +50,17 @@ def send_event_to_ai(event: DisruptionEvent) -> Dict[str, Any]:
     ai_agent_url = os.getenv("AI_AGENT_URL")
 
     # Format payload strictly adhering to the API contract
+    mode = str(event.travel_mode or "train").lower()
+    if mode not in ["train", "bus", "flight"]:
+        mode = "train"
+
     contract_payload = {
         "event_id": event.event_id,
         "trip": {
             "trip_id": event.trip_id,
             "source": event.source,
             "destination": event.destination,
-            "travel_mode": event.travel_mode,
+            "travel_mode": mode,
             "departure_time": event.departure_time,
             "budget": event.budget,
             "preferences": event.preferences
@@ -121,12 +125,16 @@ def send_events_to_ai(trip_id: str) -> Dict[str, Any]:
         }
 
     first_event = events[0]
+    trip_mode = str(first_event.travel_mode or "train").lower()
+    if trip_mode not in ["train", "bus", "flight"]:
+        trip_mode = "train"
+
     combined_payload = {
         "trip": {
             "trip_id": trip_id,
             "source": first_event.source,
             "destination": first_event.destination,
-            "travel_mode": first_event.travel_mode,
+            "travel_mode": trip_mode,
             "departure_time": first_event.departure_time,
             "budget": first_event.budget,
             "preferences": first_event.preferences

@@ -151,21 +151,21 @@ class TestMember3Database(unittest.TestCase):
         itinerary_data = {
             "trip_id": "TRIP_ITIN",
             "itinerary_type": "updated",
-            "transport_mode": "cab",
+            "transport_mode": "train",
             "cost": 3500.0,
             "duration_minutes": 240,
             "status": "replanned",
             "reason": "Bus service canceled due to roadwork",
-            "itinerary_json": {"segments": [{"mode": "cab", "cost": 3500.0}]}
+            "itinerary_json": {"segments": [{"mode": "train", "cost": 3500.0}]}
         }
         save_itinerary(itinerary_data, db_path=self.temp_db_path)
 
         latest = get_latest_itinerary("TRIP_ITIN", itinerary_type="updated", db_path=self.temp_db_path)
         self.assertIsNotNone(latest)
-        self.assertEqual(latest["transport_mode"], "cab")
+        self.assertEqual(latest["transport_mode"], "train")
         self.assertEqual(latest["cost"], 3500.0)
         self.assertEqual(latest["duration_minutes"], 240)
-        self.assertEqual(latest["details"]["segments"][0]["mode"], "cab")
+        self.assertEqual(latest["details"]["segments"][0]["mode"], "train")
 
 
 if __name__ == "__main__":
